@@ -132,6 +132,8 @@ pub trait Ui: Send + Sync {
     fn reasoning(&self, s: &str);
     fn reasoning_end(&self, secs: f64);
     fn tool_start(&self, name: &str, summary: &str);
+    /// a line of a tool's output while it runs (commands only); shown live
+    fn tool_output(&self, _name: &str, _line: &str) {}
     fn tool_end(&self, name: &str, ok: bool, summary: &str);
     fn notice(&self, level: Level, msg: &str);
     /// a passing line ("waiting for the model 12秒"); None clears it
@@ -334,6 +336,13 @@ impl Ui for TerminalUi {
             paint(name, Style::fg(Token::Ink).bold()),
             paint(summary, Style::fg(Token::Muted))
         ));
+    }
+
+    fn tool_output(&self, name: &str, line: &str) {
+        if name != "run_command" {
+            return;
+        }
+        self.side(&format!("  {line}\n"));
     }
 
     fn tool_end(&self, _name: &str, ok: bool, summary: &str) {
@@ -569,6 +578,11 @@ impl Ui for JsonUi {
     }
     fn tool_start(&self, name: &str, summary: &str) {
         self.emit(json!({ "type": "tool_call", "name": name, "summary": summary }));
+    }
+    fn tool_output(&self, name: &str, line: &str) {
+        if self.stream {
+            self.emit(json!({ "type": "tool_progress", "name": name, "text": line }));
+        }
     }
     fn tool_end(&self, name: &str, ok: bool, summary: &str) {
         self.emit(json!({ "type": "tool_result", "name": name, "ok": ok, "summary": summary }));

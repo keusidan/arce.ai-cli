@@ -50,6 +50,8 @@ pub struct Env<'a> {
     pub book: &'a Book,
     pub client: &'a reqwest::Client,
     pub cancel: &'a CancellationToken,
+    /// shows a line of a running command's output; None: nothing is shown while it runs
+    pub output: Option<&'a dyn Fn(&str)>,
 }
 
 /// What a call would do.
@@ -735,27 +737,59 @@ async fn run_command(a: &Map<String, Value>, env: &Env<'_>) -> Output {
             c.env(secrets::env_name(id), &e.value);
         }
     }
-    let child = match c.spawn() {
+    let mut child = match c.spawn() {
         Ok(ch) => ch,
         Err(e) => return Output::err(format!("コマンドを始められません: {e}")),
     };
     let started = std::time::Instant::now();
+    let mut stdout = String::new();
+    let mut stderr = String::new();
+    let Some(stdout_pipe) = child.stdout.take() else { return Output::err("コマンドの出力を読めません") };
+    let Some(stderr_pipe) = child.stderr.take() else { return Output::err("コマンドの出力を読めません") };
+    let show = env.output;
     let result = tokio::select! {
-        _ = env.cancel.cancelled() => return Output::err("止めました"),
-        r = tokio::time::timeout(Duration::from_secs(timeout), child.wait_with_output()) => r,
+        _ = env.cancel.cancelled() => {
+            let _ = child.kill().await;
+            return Output::err("止めました");
+        }
+        r = tokio::time::timeout(Duration::from_secs(timeout), async {
+            use tokio::io::{AsyncBufReadExt, BufReader};
+            let (o, e) = tokio::join!(
+                async {
+                    let mut lines = BufReader::new(stdout_pipe).lines();
+                    while let Ok(Some(line)) = lines.next_line().await {
+                        if let Some(f) = show {
+                            f(&line);
+                        }
+                        stdout.push_str(&line);
+                        stdout.push('\n');
+                    }
+                },
+                async {
+                    let mut lines = BufReader::new(stderr_pipe).lines();
+                    while let Ok(Some(line)) = lines.next_line().await {
+                        if let Some(f) = show {
+                            f(&line);
+                        }
+                        stderr.push_str(&line);
+                        stderr.push('\n');
+                    }
+                },
+            );
+            let _ = (o, e);
+            child.wait().await
+        }) => r,
     };
-    let out = match result {
+    let status = match result {
         Err(_) => {
             return Output::err(format!(
                 "{timeout} 秒で終わらなかったので止めました（長く動かすものは timeout_seconds を大きくするか、別の端末で動かします）"
             ));
         }
         Ok(Err(e)) => return Output::err(format!("コマンドが失敗しました: {e}")),
-        Ok(Ok(o)) => o,
+        Ok(Ok(st)) => st,
     };
-    let code = out.status.code();
-    let stdout = String::from_utf8_lossy(&out.stdout);
-    let stderr = String::from_utf8_lossy(&out.stderr);
+    let code = status.code();
     let max = env.settings.limits.command_max_output_chars;
     let mut text = format!("exit code: {}\n", code.map_or("(signal)".into(), |c| c.to_string()));
     if !stdout.trim().is_empty() {
@@ -764,7 +798,7 @@ async fn run_command(a: &Map<String, Value>, env: &Env<'_>) -> Output {
     if !stderr.trim().is_empty() {
         text.push_str(&format!("--- stderr ---\n{}\n", clip_middle(stderr.trim_end(), max / 2)));
     }
-    let ok = out.status.success();
+    let ok = status.success();
     let lines = stdout.lines().count() + stderr.lines().count();
     let summary =
         format!("終了コード {} · {lines} 行 · {:.1}秒", code.map_or("-".into(), |c| c.to_string()), started.elapsed().as_secs_f64());
@@ -949,7 +983,35 @@ mod tests {
         client: &'a reqwest::Client,
         cancel: &'a CancellationToken,
     ) -> Env<'a> {
-        Env { cwd, roots, settings, book, client, cancel }
+        Env { cwd, roots, settings, book, client, cancel, output: None }
+    }
+
+    #[tokio::test]
+    async fn run_command_shows_output_as_it_runs() {
+        let dir = tempfile::tempdir().unwrap();
+        let cwd = dir.path().to_path_buf();
+        let roots = vec![cwd.clone()];
+        let settings = Settings::default();
+        let book = Book::default();
+        let client = reqwest::Client::new();
+        let cancel = CancellationToken::new();
+        let seen: std::sync::Arc<std::sync::Mutex<Vec<String>>> = std::sync::Arc::new(std::sync::Mutex::new(vec![]));
+        let seen2 = seen.clone();
+        let env = Env {
+            cwd: &cwd,
+            roots: &roots,
+            settings: &settings,
+            book: &book,
+            client: &client,
+            cancel: &cancel,
+            output: Some(&move |line: &str| seen2.lock().unwrap().push(line.to_string())),
+        };
+        let out = run("run_command", &args(json!({"command": "echo first; echo second"})), &env).await;
+        assert!(out.ok, "{}", out.content);
+        assert!(out.content.contains("first"));
+        assert!(out.content.contains("second"));
+        let shown = seen.lock().unwrap();
+        assert_eq!(*shown, vec!["first", "second"]);
     }
 
     fn args(v: Value) -> Map<String, Value> {

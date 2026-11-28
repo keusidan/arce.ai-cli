@@ -784,7 +784,15 @@ impl Controller {
         let book = self.book();
         let roots = self.perms.roots.clone();
         let prep = {
-            let env = Env { cwd: &self.cwd, roots: &roots, settings: &self.settings, book: &book, client: &self.client, cancel };
+            let env = Env {
+                cwd: &self.cwd,
+                roots: &roots,
+                settings: &self.settings,
+                book: &book,
+                client: &self.client,
+                cancel,
+                output: Some(&|line| self.ui.tool_output(name, line)),
+            };
             tools::prepare(name, args, &env)
         };
         let prep = match prep {
@@ -822,7 +830,15 @@ impl Controller {
             }
         }
         let out = {
-            let env = Env { cwd: &self.cwd, roots: &roots, settings: &self.settings, book: &book, client: &self.client, cancel };
+            let env = Env {
+                cwd: &self.cwd,
+                roots: &roots,
+                settings: &self.settings,
+                book: &book,
+                client: &self.client,
+                cancel,
+                output: Some(&|line| self.ui.tool_output(name, line)),
+            };
             tools::run(name, args, &env).await
         };
         self.ui.tool_end(name, out.ok, &out.summary);
@@ -1034,8 +1050,15 @@ impl Controller {
                 let mut a = Map::new();
                 a.insert("path".into(), json!(path));
                 a.insert("content".into(), json!(content));
-                let env =
-                    Env { cwd: &self.cwd, roots: &roots, settings: &self.settings, book: &book, client: &self.client, cancel: &cancel };
+                let env = Env {
+                    cwd: &self.cwd,
+                    roots: &roots,
+                    settings: &self.settings,
+                    book: &book,
+                    client: &self.client,
+                    cancel: &cancel,
+                    output: None,
+                };
                 match tools::prepare("write_file", &a, &env) {
                     Ok(prep) => planned.push((r.id.clone(), prep.writes[0].clone(), content, prep)),
                     Err(e) => self.ui.notice(Level::Warn, &format!("{}: {path} を書けません: {e}", r.id)),
