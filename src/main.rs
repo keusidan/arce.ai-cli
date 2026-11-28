@@ -341,7 +341,7 @@ async fn subcommand(cmd: &Command, cli: &Cli) -> Result<()> {
             }
             ConfigCmd::Set { key, value, project } => {
                 let parsed: Value = serde_json::from_str(value).unwrap_or_else(|_| Value::String(value.clone()));
-                settings::with_json(&settings::Settings::default(), key, parsed.clone())?;
+                settings::set_json(&settings::Settings::default(), key, parsed.clone())?;
                 let file = if *project { settings::project_root(&cwd).join(".arce/settings.toml") } else { paths.settings_file() };
                 settings::persist(&file, key, parsed)?;
                 println!("{} {key} = {value}  {}", green("✓"), faint(&file.display().to_string()));
@@ -532,7 +532,7 @@ async fn providers(action: &ProvidersCmd, paths: &Paths) -> Result<()> {
 
 /// The provider's `/models`: id, context, largest reply when it says them.
 async fn fetch_models(p: &ProviderConfig, key: Option<String>) -> Result<Vec<(String, Option<u64>, Option<u64>)>> {
-    let client = arce::llm::http_client(Duration::from_secs(15));
+    let client = arce::llm::http_client(Duration::from_secs(15), concat!("arce-ai-cli/", env!("CARGO_PKG_VERSION")));
     let url = format!("{}/models", p.base_url.trim_end_matches('/'));
     let mut req = client.get(&url).timeout(Duration::from_secs(30));
     if let Some(k) = key {

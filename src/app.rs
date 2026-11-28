@@ -104,7 +104,7 @@ pub async fn build(opt: &Options, make_ui: impl FnOnce(&settings::Settings) -> A
     } else {
         Session::create(&sessions, &cwd, &s.model, opt.no_session)?
     };
-    let client = llm::http_client(Duration::from_secs(s.limits.connect_timeout_secs));
+    let client = llm::http_client(Duration::from_secs(s.limits.connect_timeout_secs), concat!("arce-ai-cli/", env!("CARGO_PKG_VERSION")));
     let mut c = Controller {
         settings: s,
         paths,

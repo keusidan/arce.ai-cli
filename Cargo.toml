@@ -16,6 +16,8 @@ name = "arce"
 path = "src/lib.rs"
 
 [dependencies]
+
+arce_base = { git = "https://github.com/keusidan/arce.ai-base.git", branch = "main" }
 anyhow = "1.0.104"
 base64 = "0.22"
 chrono = { version = "0.4.45", default-features = false, features = ["clock", "std"] }

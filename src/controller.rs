@@ -151,6 +151,7 @@ impl Controller {
     pub fn system_prompt(&self, agent: &Agent, model: &ModelConfig) -> String {
         let ids = self.book().ids();
         prompt::build(&prompt::PromptParts {
+            base: None,
             settings: &self.settings,
             agent,
             mode: self.perms.mode,

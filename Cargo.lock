@@ -81,6 +81,7 @@ name = "arce-ai-cli"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "arce_base",
  "base64 0.22.1",
  "chrono",
  "clap",
@@ -102,6 +103,24 @@ dependencies = [
  "tokio-util",
  "toml",
  "unicode-width",
+ "url",
+]
+
+[[package]]
+name = "arce_base"
+version = "0.1.0"
+source = "git+https://github.com/keusidan/arce.ai-base.git?branch=main#f7a246506bd7538148cca2e43f647043e7a1cc22"
+dependencies = [
+ "base64 0.22.1",
+ "futures-util",
+ "globset",
+ "regex",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "similar",
+ "tokio",
+ "tokio-util",
  "url",
 ]
 
