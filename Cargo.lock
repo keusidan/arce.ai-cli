@@ -109,7 +109,7 @@ dependencies = [
 [[package]]
 name = "arce_base"
 version = "0.1.0"
-source = "git+https://github.com/keusidan/arce.ai-base.git?branch=main#f7a246506bd7538148cca2e43f647043e7a1cc22"
+source = "git+https://github.com/keusidan/arce.ai-base.git?branch=main#7c28263b9efe96c8942b6224832e9ed8c907c275"
 dependencies = [
  "base64 0.22.1",
  "futures-util",
