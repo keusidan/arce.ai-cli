@@ -332,3 +332,27 @@ async fn interactive_approval_yes_then_no() {
     let last = bodies[3]["messages"].as_array().unwrap().last().unwrap().clone();
     assert!(last["content"].as_str().unwrap().contains("理由: テストが先"), "{last}");
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_image_attachment_is_sent_as_an_image_url() {
+    use base64::Engine;
+    let server = serve(vec![text_reply("画像です。")]).await;
+    let home = Home::new(&settings_for(&server.url, ""));
+    // a 1x1 transparent png
+    let png = base64::engine::general_purpose::STANDARD
+        .decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==")
+        .unwrap();
+    std::fs::write(home.work().join("img.png"), png).unwrap();
+    let (code, stdout, stderr) = home.run(&["-p", "@img.png 何ですか", "--output-format", "json"]).await;
+    assert_eq!(code, 0, "{stdout}\n{stderr}");
+    let result: Value = serde_json::from_str(stdout.lines().last().unwrap()).unwrap();
+    assert_eq!(result["status"], "done");
+    // the request carries the image as an image_url part next to the text
+    let bodies = server.bodies.lock().unwrap().clone();
+    let msgs = bodies[0]["messages"].as_array().unwrap();
+    let user = msgs.iter().rev().find(|m| m["role"] == "user").unwrap();
+    let parts = user["content"].as_array().unwrap();
+    assert!(parts.iter().any(|p| p["type"] == "text" && p["text"].as_str().unwrap_or_default().contains("何ですか")));
+    let img = parts.iter().find(|p| p["type"] == "image_url").unwrap();
+    assert!(img["image_url"]["url"].as_str().unwrap().starts_with("data:image/png;base64,"));
+}

@@ -263,7 +263,7 @@ pub fn list(sessions_dir: &Path) -> Vec<Info> {
                 Ok(Record::Msg { m }) => {
                     info.messages += 1;
                     if info.title.is_empty()
-                        && let Message::User { content } = &m
+                        && let Message::User { content, .. } = &m
                     {
                         info.title = content.chars().take(40).collect();
                     }
@@ -320,7 +320,7 @@ pub fn to_markdown(title: &str, history: &[Message]) -> String {
     let mut b = format!("# {}\n\n", if title.is_empty() { "ARCE.AI" } else { title });
     for m in history {
         match m {
-            Message::User { content } => b.push_str(&format!("## ユーザー\n\n{content}\n\n")),
+            Message::User { content, .. } => b.push_str(&format!("## ユーザー\n\n{content}\n\n")),
             Message::Assistant { content, tool_calls, .. } => {
                 if !content.trim().is_empty() {
                     b.push_str(&format!("## ARCE.AI\n\n{content}\n\n"));

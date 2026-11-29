@@ -370,7 +370,7 @@ pub async fn command(c: &mut Controller, text: &str) -> Result<bool> {
             println!("{} {}（{} 件）", muted("セッション"), c.session.title, c.session.history.len());
             for m in c.session.history.iter().rev().take(4).collect::<Vec<_>>().into_iter().rev() {
                 let (who, t) = match m {
-                    Message::User { content } => ("›", content.as_str()),
+                    Message::User { content, .. } => ("›", content.as_str()),
                     Message::Assistant { content, .. } => ("◆", content.as_str()),
                     Message::Tool { .. } => continue,
                 };

@@ -13,6 +13,7 @@ use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::time::{Duration, Instant};
 
 use anyhow::Result;
+use base64::Engine;
 use serde_json::{Map, Value, json};
 use tokio_util::sync::CancellationToken;
 
@@ -422,27 +423,45 @@ impl Controller {
         }
     }
 
-    /// `@path` in a message: the file (or folder listing) is attached.
-    fn attachments(&self, text: &str) -> (String, bool) {
+    /// `@path` in a message: the file (or folder listing) is attached. Images
+    /// (png, jpeg, gif, webp) are sent to the model as `image_url` parts; the
+    /// returned `images` are their `data:` URLs.
+    fn attachments(&self, text: &str) -> (String, bool, Vec<String>) {
         let re = regex::Regex::new(r"(?:^|\s)@([^\s@]+)").unwrap();
         let mut extra = String::new();
         let mut any = false;
+        let mut images = vec![];
         let max = self.settings.limits.attach_max_chars;
         for c in re.captures_iter(text) {
             let raw = c[1].trim_end_matches([',', '.', '、', '。', ')', '）']);
             let p = crate::permissions::resolve(&self.cwd, raw);
             if p.is_file() {
-                match std::fs::read(&p) {
-                    Ok(bytes) if !bytes.iter().take(8192).any(|b| *b == 0) => {
-                        let t = String::from_utf8_lossy(&bytes);
-                        extra.push_str(&format!(
-                            "\n\n<file path=\"{}\">\n{}\n</file>",
-                            tools::shown_path(&self.cwd, &p),
-                            tools::clip_middle(&t, max)
-                        ));
-                        any = true;
+                if let Some(mime) = Self::image_mime(&p) {
+                    match std::fs::read(&p) {
+                        Ok(bytes) => {
+                            let data = format!("data:{mime};base64,{}", base64::engine::general_purpose::STANDARD.encode(&bytes));
+                            extra.push_str(&format!(
+                                "\n\n<image path=\"{}\" mime=\"{mime}\">画像を添付しました</image>",
+                                tools::shown_path(&self.cwd, &p)
+                            ));
+                            images.push(data);
+                            any = true;
+                        }
+                        Err(e) => self.ui.notice(Level::Warn, &format!("@{raw} を読めません: {e}")),
                     }
-                    _ => self.ui.notice(Level::Warn, &format!("@{raw} はテキストとして読めませんでした")),
+                } else {
+                    match std::fs::read(&p) {
+                        Ok(bytes) if !bytes.iter().take(8192).any(|b| *b == 0) => {
+                            let t = String::from_utf8_lossy(&bytes);
+                            extra.push_str(&format!(
+                                "\n\n<file path=\"{}\">\n{}\n</file>",
+                                tools::shown_path(&self.cwd, &p),
+                                tools::clip_middle(&t, max)
+                            ));
+                            any = true;
+                        }
+                        _ => self.ui.notice(Level::Warn, &format!("@{raw} はテキストとして読めませんでした")),
+                    }
                 }
             } else if p.is_dir() {
                 let names: Vec<String> = std::fs::read_dir(&p)
@@ -456,7 +475,19 @@ impl Controller {
                 any = true;
             }
         }
-        (extra, any)
+        (extra, any, images)
+    }
+
+    /// The mime type of an image file by its extension; None for anything else.
+    fn image_mime(p: &std::path::Path) -> Option<&'static str> {
+        let ext = p.extension()?.to_str()?.to_lowercase();
+        match ext.as_str() {
+            "png" => Some("image/png"),
+            "jpg" | "jpeg" => Some("image/jpeg"),
+            "gif" => Some("image/gif"),
+            "webp" => Some("image/webp"),
+            _ => None,
+        }
     }
 
     /// Sends [input] and runs the reply to its end.
@@ -506,7 +537,7 @@ impl Controller {
         if !hook.output.is_empty() {
             text.push_str(&format!("\n\n[from a hook]\n{}", hook.output));
         }
-        let (files, has_attachments) = self.attachments(input);
+        let (files, has_attachments, images) = self.attachments(input);
         text.push_str(&files);
         let agent = agents::select(input, has_attachments, &self.settings.agent, self.last_agent);
         self.last_agent = Some(agent);
@@ -516,7 +547,8 @@ impl Controller {
         if self.session.title.is_empty() {
             let _ = self.session.set_title(&session::title_from(input, self.settings.title_max_chars));
         }
-        if let Err(e) = self.session.push(Message::user(text)) {
+        let msg = if images.is_empty() { Message::user(text) } else { Message::user_with_images(text, images) };
+        if let Err(e) = self.session.push(msg) {
             return Outcome::Failed(format!("セッションを保存できません: {e}"));
         }
         self.perms.external_seen = false;
@@ -1310,5 +1342,21 @@ impl Controller {
             self.perms.roots.push(p.clone());
         }
         Ok(p)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn image_mime_reads_the_extension() {
+        use std::path::Path;
+        assert_eq!(Controller::image_mime(Path::new("a.png")), Some("image/png"));
+        assert_eq!(Controller::image_mime(Path::new("a.JPG")), Some("image/jpeg"));
+        assert_eq!(Controller::image_mime(Path::new("a.gif")), Some("image/gif"));
+        assert_eq!(Controller::image_mime(Path::new("a.webp")), Some("image/webp"));
+        assert_eq!(Controller::image_mime(Path::new("a.txt")), None);
+        assert_eq!(Controller::image_mime(Path::new("a")), None);
     }
 }
