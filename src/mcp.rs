@@ -32,8 +32,10 @@ pub struct Client {
 }
 
 /// How one server is reached: a child process over stdio, or an HTTP endpoint.
+/// The stdio side holds the child and its pipes, and is boxed so the two variants are the same
+/// size (clippy's large_enum_variant, which the Windows toolchain flags).
 enum Inner {
-    Proc(StdioTransport),
+    Proc(Box<StdioTransport>),
     Http(Http),
 }
 
@@ -73,7 +75,7 @@ impl Client {
     /// stdio child process.
     pub async fn start(server: &McpServer, fill: &dyn Fn(&str) -> String, timeout: Duration) -> Result<Client> {
         let inner = if server.url.is_empty() {
-            Inner::Proc(StdioTransport::start(server, fill).await?)
+            Inner::Proc(Box::new(StdioTransport::start(server, fill).await?))
         } else {
             Inner::Http(Http::start(server, timeout).await?)
         };
