@@ -171,6 +171,14 @@ pub fn specs() -> Vec<ToolSpec> {
         ),
         t("web_search", "Search the web. Returns titles, URLs and snippets.", obj(json!({ "query": {"type":"string"} }), &["query"])),
         t(
+            "phone",
+            "Operate a phone connected to this PC through adb (by USB, or over Wi-Fi as IP:5555). device names one of the devices `adb devices` lists (omit it when only one is connected; use action devices to see them). actions: devices lists the connected phones; screencap returns a screenshot saved to the working folder; tap taps at x,y (screen pixels, top-left origin); input types text; key presses a key by its adb keycode (82=Enter, 26=Power, 24=VolumeUp, 25=VolumeDown, 3=Home, 4=Back, 187=Menu, 224=Search, 217=Notification); shell runs one shell command on the phone and returns its output. The app runs the matching adb command on the PC with the user's own rights; nothing is sent to the phone except exactly this action.",
+            obj(
+                json!({ "action": {"type":"string","enum":["devices","screencap","tap","input","key","shell"]}, "device": {"type":"string"}, "x": {"type":"integer"}, "y": {"type":"integer"}, "text": {"type":"string"}, "keycode": {"type":"integer"}, "command": {"type":"string"} }),
+                &["action"],
+            ),
+        ),
+        t(
             "ask_user",
             "Ask the user a question and wait for the answer. Give options when there are a few clear choices.",
             obj(json!({ "question": {"type":"string"}, "options": {"type":"array","items":{"type":"string"}} }), &["question"]),
@@ -410,6 +418,18 @@ pub fn prepare(name: &str, a: &Map<String, Value>, env: &Env) -> Result<Prepared
             let q = need(a, "query")?;
             Ok(Prepared::new(ToolKind::Interaction, format!("「{}」", one_line(q, 80))))
         }
+        "phone" => {
+            let action = need(a, "action")?;
+            if !["devices", "screencap", "tap", "input", "key", "shell"].contains(&action) {
+                return Err("action は devices / screencap / tap / input / key / shell のうちから".into());
+            }
+            let device = s(a, "device").unwrap_or("");
+            let mut prep = Prepared::new(ToolKind::Command, format!("adb {action}{}", if device.is_empty() { String::new() } else { format!(" -s {device}") }));
+            prep.title = format!("スマホを操作します（adb {action}）");
+            prep.detail = format!("対象: {}  場所: adb で接続したスマホ", if device.is_empty() { "接続中のデバイス" } else { device });
+            prep.subjects = vec![format!("adb {action}")];
+            Ok(prep)
+        }
         other => Err(format!("{other} という道具はありません")),
     }
 }
@@ -497,6 +517,7 @@ pub async fn run(name: &str, a: &Map<String, Value>, env: &Env<'_>) -> Output {
         "run_command" => run_command(a, env).await,
         "http_request" => http_request(a, env).await,
         "web_search" => web_search(a, env).await,
+        "phone" => phone(a, env).await,
         other => Output::err(format!("{other} という道具はありません")),
     }
 }
@@ -902,6 +923,105 @@ async fn http_request(a: &Map<String, Value>, env: &Env<'_>) -> Output {
     Output { content: env.book.redact(&text), ok, summary, external: true }
 }
 
+/// Operate a phone connected to the PC through adb: build the adb arguments for the action, run
+/// them, and return the output (a screenshot is saved to the working folder).
+async fn phone(a: &Map<String, Value>, env: &Env<'_>) -> Output {
+    let action = s(a, "action").unwrap_or("").trim();
+    if action.is_empty() {
+        return Output::err("action がありません");
+    }
+    let device = s(a, "device").unwrap_or("").trim();
+    let adb = env.settings.phone.adb.trim();
+    let adb = if adb.is_empty() { "adb" } else { adb };
+
+    // a device is named with -s before the subcommand, except `devices` itself
+    let mut args: Vec<String> = if action == "devices" {
+        vec!["devices".into()]
+    } else {
+        match action {
+            "screencap" => vec!["exec-out".into(), "screencap".into(), "-p".into()],
+            "tap" => {
+                let x = a.get("x").and_then(Value::as_u64);
+                let y = a.get("y").and_then(Value::as_u64);
+                match (x, y) {
+                    (Some(x), Some(y)) => vec!["shell".into(), "input".into(), "tap".into(), x.to_string(), y.to_string()],
+                    _ => return Output::err("tap は x と y（画面上のピクセル、左上が原点）が必要です"),
+                }
+            }
+            "input" => {
+                let text = s(a, "text").unwrap_or("");
+                if text.is_empty() {
+                    return Output::err("input は text が必要です");
+                }
+                vec!["shell".into(), "input".into(), "text".into(), text.to_string()]
+            }
+            "key" => {
+                match a.get("keycode").and_then(Value::as_u64) {
+                    Some(k) => vec!["shell".into(), "input".into(), "keyevent".into(), k.to_string()],
+                    None => return Output::err("key は keycode が必要です"),
+                }
+            }
+            "shell" => {
+                let command = s(a, "command").unwrap_or("").trim();
+                if command.is_empty() {
+                    return Output::err("shell は command が必要です");
+                }
+                vec!["shell".into(), command.to_string()]
+            }
+            other => return Output::err(format!("action {other} はありません")),
+        }
+    };
+    if action != "devices" && !device.is_empty() {
+        args.insert(0, device.to_string());
+        args.insert(0, "-s".into());
+    }
+
+    let mut c = tokio::process::Command::new(adb);
+    c.args(&args).stdin(std::process::Stdio::null());
+    if action == "screencap" {
+        // PNG bytes, kept raw: decoding them as text would corrupt the image
+        c.stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::null());
+    } else {
+        c.stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped());
+    }
+    let timeout = command_timeout(a, env.settings);
+    let result = tokio::select! {
+        _ = env.cancel.cancelled() => return Output::err("止めました"),
+        r = tokio::time::timeout(Duration::from_secs(timeout), c.output()) => r,
+    };
+    let out = match result {
+        Err(_) => return Output::err(format!("{timeout} 秒で終わらなかったので止めました")),
+        Ok(Err(e)) => return Output::err(format!("adb を始められません: {e}（Android の platform-tools を入れて、adb が PATH にあるか確認してください）")),
+        Ok(Ok(out)) => out,
+    };
+
+    if action == "screencap" {
+        if !out.status.success() {
+            return Output::err("スクリーンショットを撮れませんでした");
+        }
+        let name = format!("screenshot_{ts}.png", ts = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0));
+        let path = env.cwd.join(&name);
+        match std::fs::write(&path, &out.stdout) {
+            Ok(_) => {
+                return Output::ok(
+                    format!("スクリーンショットを {} に保存しました（{} バイト）", shown_path(env.cwd, &path), out.stdout.len()),
+                    format!("スクリーンショット: {name}"),
+                );
+            }
+            Err(e) => return Output::err(format!("スクリーンショットを保存できません: {e}")),
+        }
+    }
+
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    let text = stdout.trim().to_string();
+    if !out.status.success() && !stderr.trim().is_empty() {
+        return Output::err(format!("adb {action} が失敗しました（終了コード {}）: {}", out.status.code().unwrap_or(-1), stderr.trim()));
+    }
+    let shown = if text.is_empty() { format!("adb {action} を実行しました") } else { text };
+    Output::ok(shown, format!("adb {action}"))
+}
+
 async fn web_search(a: &Map<String, Value>, env: &Env<'_>) -> Output {
     let q = s(a, "query").unwrap_or("").trim();
     if q.is_empty() {
@@ -974,6 +1094,96 @@ async fn web_search(a: &Map<String, Value>, env: &Env<'_>) -> Output {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A fake adb: a script that prints its own arguments and exits 0, so a test can see exactly
+    /// what the tool would run, without a real adb or a real phone.
+    fn fake_adb(dir: &Path) -> (PathBuf, PathBuf) {
+        let log = dir.join("adb_calls.txt");
+        let script = dir.join("fake_adb.sh");
+        std::fs::write(&script, format!("#!/bin/sh\necho \"$*\" >> {}\n", log.display())).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        (script, log)
+    }
+
+    fn phone_env<'a>(
+        cwd: &'a Path,
+        roots: &'a [PathBuf],
+        settings: &'a Settings,
+        book: &'a Book,
+        client: &'a reqwest::Client,
+        cancel: &'a CancellationToken,
+    ) -> Env<'a> {
+        env_for(cwd, roots, settings, book, client, cancel)
+    }
+
+    #[tokio::test]
+    async fn phone_builds_the_adb_command_and_names_the_device_with_s() {
+        let dir = tempfile::tempdir().unwrap();
+        let cwd = dir.path().canonicalize().unwrap();
+        let mut settings = Settings::default();
+        let (script, log) = fake_adb(dir.path());
+        settings.phone.adb = script.to_string_lossy().to_string();
+        settings.phone.enabled = true;
+        let book = Book::default();
+        let client = reqwest::Client::new();
+        let cancel = CancellationToken::new();
+        let roots = vec![cwd.clone()];
+        let env = phone_env(&cwd, &roots, &settings, &book, &client, &cancel);
+
+        let out = run("phone", &args(json!({"action": "tap", "device": "SER123", "x": 100, "y": 200})), &env).await;
+        assert!(out.ok, "{}", out.content);
+        assert_eq!(std::fs::read_to_string(&log).unwrap().trim(), "-s SER123 shell input tap 100 200");
+
+        // devices lists every phone, so it takes no -s
+        let out = run("phone", &args(json!({"action": "devices"})), &env).await;
+        assert!(out.ok, "{}", out.content);
+        assert_eq!(std::fs::read_to_string(&log).unwrap().lines().count(), 2);
+        assert_eq!(std::fs::read_to_string(&log).unwrap().lines().nth(1).unwrap(), "devices");
+
+        // a screencap writes the PNG bytes it was given, to the working folder: the fake adb
+        // prints the PNG signature as octal escapes
+        let png = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a];
+        std::fs::write(&script, "#!/bin/sh\nprintf '\\211\\120\\116\\107\\015\\012\\032\\012' > /dev/stdout\n").unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        let out = run("phone", &args(json!({"action": "screencap"})), &env).await;
+        assert!(out.ok, "{}", out.content);
+        let saved = std::fs::read_dir(&cwd).unwrap().filter_map(|e| e.ok()).find(|e| e.file_name().to_string_lossy().starts_with("screenshot_"));
+        assert!(saved.is_some(), "no screenshot file in the working folder");
+        let bytes = std::fs::read(saved.unwrap().path()).unwrap();
+        assert_eq!(bytes, png);
+
+        // a tap without x and y is refused before anything runs
+        let before = std::fs::read_to_string(&log).unwrap().lines().count();
+        let out = run("phone", &args(json!({"action": "tap", "x": 100})), &env).await;
+        assert!(!out.ok);
+        assert_eq!(std::fs::read_to_string(&log).unwrap().lines().count(), before);
+    }
+
+    #[test]
+    fn phone_prepare_marks_it_as_a_command() {
+        let dir = tempfile::tempdir().unwrap();
+        let cwd = dir.path().canonicalize().unwrap();
+        let settings = Settings::default();
+        let book = Book::default();
+        let client = reqwest::Client::new();
+        let cancel = CancellationToken::new();
+        let roots = vec![cwd.clone()];
+        let env = phone_env(&cwd, &roots, &settings, &book, &client, &cancel);
+        let prep = prepare("phone", &args(json!({"action": "shell", "command": "getprop"})), &env).unwrap();
+        assert_eq!(prep.kind, ToolKind::Command);
+        assert!(prep.title.contains("adb shell"));
+        // an action that is not one of the six is refused
+        assert!(prepare("phone", &args(json!({"action": "fly"})), &env).is_err());
+    }
+
 
     fn env_for<'a>(
         cwd: &'a Path,
