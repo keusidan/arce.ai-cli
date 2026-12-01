@@ -424,7 +424,10 @@ pub fn prepare(name: &str, a: &Map<String, Value>, env: &Env) -> Result<Prepared
                 return Err("action は devices / screencap / tap / input / key / shell のうちから".into());
             }
             let device = s(a, "device").unwrap_or("");
-            let mut prep = Prepared::new(ToolKind::Command, format!("adb {action}{}", if device.is_empty() { String::new() } else { format!(" -s {device}") }));
+            let mut prep = Prepared::new(
+                ToolKind::Command,
+                format!("adb {action}{}", if device.is_empty() { String::new() } else { format!(" -s {device}") }),
+            );
             prep.title = format!("スマホを操作します（adb {action}）");
             prep.detail = format!("対象: {}  場所: adb で接続したスマホ", if device.is_empty() { "接続中のデバイス" } else { device });
             prep.subjects = vec![format!("adb {action}")];
@@ -955,12 +958,10 @@ async fn phone(a: &Map<String, Value>, env: &Env<'_>) -> Output {
                 }
                 vec!["shell".into(), "input".into(), "text".into(), text.to_string()]
             }
-            "key" => {
-                match a.get("keycode").and_then(Value::as_u64) {
-                    Some(k) => vec!["shell".into(), "input".into(), "keyevent".into(), k.to_string()],
-                    None => return Output::err("key は keycode が必要です"),
-                }
-            }
+            "key" => match a.get("keycode").and_then(Value::as_u64) {
+                Some(k) => vec!["shell".into(), "input".into(), "keyevent".into(), k.to_string()],
+                None => return Output::err("key は keycode が必要です"),
+            },
             "shell" => {
                 let command = s(a, "command").unwrap_or("").trim();
                 if command.is_empty() {
@@ -991,7 +992,11 @@ async fn phone(a: &Map<String, Value>, env: &Env<'_>) -> Output {
     };
     let out = match result {
         Err(_) => return Output::err(format!("{timeout} 秒で終わらなかったので止めました")),
-        Ok(Err(e)) => return Output::err(format!("adb を始められません: {e}（Android の platform-tools を入れて、adb が PATH にあるか確認してください）")),
+        Ok(Err(e)) => {
+            return Output::err(format!(
+                "adb を始められません: {e}（Android の platform-tools を入れて、adb が PATH にあるか確認してください）"
+            ));
+        }
         Ok(Ok(out)) => out,
     };
 
@@ -999,7 +1004,10 @@ async fn phone(a: &Map<String, Value>, env: &Env<'_>) -> Output {
         if !out.status.success() {
             return Output::err("スクリーンショットを撮れませんでした");
         }
-        let name = format!("screenshot_{ts}.png", ts = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0));
+        let name = format!(
+            "screenshot_{ts}.png",
+            ts = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0)
+        );
         let path = env.cwd.join(&name);
         match std::fs::write(&path, &out.stdout) {
             Ok(_) => {
@@ -1155,7 +1163,8 @@ mod tests {
         }
         let out = run("phone", &args(json!({"action": "screencap"})), &env).await;
         assert!(out.ok, "{}", out.content);
-        let saved = std::fs::read_dir(&cwd).unwrap().filter_map(|e| e.ok()).find(|e| e.file_name().to_string_lossy().starts_with("screenshot_"));
+        let saved =
+            std::fs::read_dir(&cwd).unwrap().filter_map(|e| e.ok()).find(|e| e.file_name().to_string_lossy().starts_with("screenshot_"));
         assert!(saved.is_some(), "no screenshot file in the working folder");
         let bytes = std::fs::read(saved.unwrap().path()).unwrap();
         assert_eq!(bytes, png);
@@ -1183,7 +1192,6 @@ mod tests {
         // an action that is not one of the six is refused
         assert!(prepare("phone", &args(json!({"action": "fly"})), &env).is_err());
     }
-
 
     fn env_for<'a>(
         cwd: &'a Path,
