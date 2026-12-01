@@ -1115,7 +1115,8 @@ mod tests {
     use super::*;
 
     /// A fake adb: a script that prints its own arguments and exits 0, so a test can see exactly
-    /// what the tool would run, without a real adb or a real phone.
+    /// what the tool would run, without a real adb or a real phone (a shell script, so unix only).
+    #[cfg(unix)]
     fn fake_adb(dir: &Path) -> (PathBuf, PathBuf) {
         let log = dir.join("adb_calls.txt");
         let script = dir.join("fake_adb.sh");
