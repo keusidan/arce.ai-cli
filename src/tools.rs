@@ -1251,7 +1251,8 @@ mod tests {
         assert!(out.content.contains("first"));
         assert!(out.content.contains("second"));
         let shown = seen.lock().unwrap();
-        assert_eq!(*shown, vec!["first", "second"]);
+        // cmd's echo leaves a trailing space; sh's does not
+        assert_eq!(shown.iter().map(|l| l.trim()).collect::<Vec<_>>(), ["first", "second"],);
     }
 
     fn args(v: Value) -> Map<String, Value> {
