@@ -1,0 +1,5 @@
+{
+  "name": "arce-ai-cli Rust Dev Container",
+  "image": "mcr.microsoft.com/devcontainers/rust:1-1-bookworm",
+  "postCreateCommand": "sudo apt-get update && sudo apt-get install -y --no-install-recommends util-linux tmux && cargo fetch"
+}
