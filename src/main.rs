@@ -262,7 +262,17 @@ async fn headless(cli: &Cli, prompt: &str) -> Result<i32> {
     })
     .await?;
     let started = std::time::Instant::now();
-    let outcome = arce::repl::send(&mut c, prompt).await;
+    let outcome = {
+        let text = prompt.trim();
+        if text.starts_with('/') {
+            match arce::repl::command(&mut c, text).await {
+                Ok(_) => Outcome::Done,
+                Err(e) => Outcome::Failed(e.to_string()),
+            }
+        } else {
+            arce::repl::send(&mut c, prompt).await
+        }
+    };
     let meter = c.last_meter.clone().unwrap_or_default();
     let code = match &outcome {
         Outcome::Done => 0,

@@ -556,6 +556,7 @@ impl Controller {
         let mut retries = 0u32;
         let mut last_sig = String::new();
         let mut repeats = 0u32;
+        let mut length_continues: u32 = 0;
         loop {
             if cancel.is_cancelled() {
                 return Outcome::Cancelled;
@@ -615,6 +616,20 @@ impl Controller {
                 return Outcome::Failed(format!("セッションを保存できません: {e}"));
             }
             if calls.is_empty() {
+                if c.finish_reason.as_deref() == Some("length") {
+                    length_continues += 1;
+                    if length_continues > 3 {
+                        return Outcome::Failed(
+                            "出力が長すぎるため繰り返し途中で止まりました。もう少し短く指示するか、続きを別メッセージで依頼してください。"
+                                .into(),
+                        );
+                    }
+                    self.ui.notice(Level::Warn, &format!("出力が途中で切れたため、自動で続きを生成します（{length_continues}/3）"));
+                    let _ = self.session.push(Message::user(
+                        "The previous response was truncated due to length limits. Please continue exactly from where you stopped, without repeating the text you already wrote."
+                    ));
+                    continue;
+                }
                 return Outcome::Done;
             }
             // the same call with the same arguments, again and again
